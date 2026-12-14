@@ -14,7 +14,7 @@ use std::{
     process::Command,
 };
 
-use crate::github;
+use crate::{github, tern};
 
 /// Where this binary is published. Each release ships a
 /// `pr-peek-<target>.tar.xz` per platform plus a `.sha256` checksum file.
@@ -113,8 +113,8 @@ fn sha256_hex(path: &Path) -> Result<String> {
 }
 
 /// Removes its temp directory when it goes out of scope.
-struct TempDir {
-    path: PathBuf,
+pub(crate) struct TempDir {
+    pub(crate) path: PathBuf,
 }
 
 impl Drop for TempDir {
@@ -279,6 +279,20 @@ pub async fn run(client: &Client, check_only: bool) -> Result<()> {
     })?;
 
     println!("Updated pr-peek {current} → {}.", release.tag_name);
+
+    // The plugin is bundled in the binary, so only the new binary can
+    // install the new plugin. A failure here leaves the update in place.
+    if tern::is_installed() {
+        println!("Updating the Tern plugin ...");
+        let refreshed = Command::new(&current_exe)
+            .args(["tern", "install"])
+            .status()
+            .is_ok_and(|status| status.success());
+        if !refreshed {
+            eprintln!("warning: the Tern plugin was not updated; run `pr-peek tern install`");
+        }
+    }
+
     println!(
         "Release notes: https://github.com/{UPDATE_REPOSITORY}/releases/tag/{}",
         release.tag_name

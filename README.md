@@ -139,12 +139,15 @@ Checking "does so-and-so have any PRs open on this repo right now" usually means
 
 If you use the [Tern](https://github.com/stencil-hq/tern-sdk) terminal, this repo ships a plugin that renders pr-peek's output natively instead of as plain text: a styled table of the PRs with toned review, CI check, and merge-queue cells (plus an author column for `--reviewing`), summary chips, and clickable `#N` and `open ↗` links.
 
-From a checkout of this repo (the plugin lives in `tern/`):
+The plugin is bundled in the `pr-peek` binary. Install it with:
 
 ```sh
-tern plugin link /path/to/pr-peek/tern
-tern plugin reload
+pr-peek tern install
 ```
+
+This copies the plugin matching your binary into Tern's plugins folder and reloads Tern's plugins; `tern plugin list` shows it under your pr-peek version. `pr-peek update` refreshes an installed plugin automatically, so the plugin and binary stay in step. After installing a new binary another way (installer script, `cargo install`), run `pr-peek tern install` again. If the plugin was linked from a checkout, `pr-peek tern install` replaces the link.
+
+To work on the plugin itself, link your checkout instead so edits reload live: `tern plugin link /path/to/pr-peek/tern`.
 
 The plugin hooks shell spawning and sets `PR_PEEK_JSON=1` in every new Tern pane, so pr-peek run in those panes automatically prints the JSON the lens renders — no changes to your shell environment needed. Panes opened before the plugin was loaded don't have the variable; run `pr-peek … --json` there instead (or `export PR_PEEK_JSON=1`). If the output ever isn't JSON — an older binary, an error message — the lens steps aside and shows the raw text.
 

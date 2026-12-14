@@ -1,6 +1,7 @@
 schema = 1
 id = "pr-peek"
 name = "PR Peek"
+# `pr-peek tern install` replaces this with the installing binary's version.
 version = "0.1.0"
 description = "Native view for pr-peek output: a styled table of open PRs with review, CI check, and merge queue status."
 icon = "merge"

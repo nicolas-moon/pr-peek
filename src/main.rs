@@ -3,6 +3,7 @@
 mod github;
 mod output;
 mod target;
+mod tern;
 mod update;
 
 use anyhow::{Context, Result};
@@ -26,7 +27,7 @@ use crate::{
         env!("BUILD_RUSTC"),
     ),
     about = "List a GitHub user's open PRs in a repository",
-    override_usage = "pr-peek [OPTIONS] [<OWNER> <REPO>] [<USER>]\n       pr-peek update",
+    override_usage = "pr-peek [OPTIONS] [<OWNER> <REPO>] [<USER>]\n       pr-peek update\n       pr-peek tern install",
 )]
 struct Args {
     /// [<OWNER> <REPO>] [<USER>]. Without OWNER and REPO, the repository
@@ -75,11 +76,24 @@ enum SubCommand {
         #[arg(long)]
         check: bool,
     },
+    /// Manage the Tern terminal plugin bundled in this binary
+    #[command(subcommand)]
+    Tern(TernCommand),
+}
+
+#[derive(Subcommand)]
+enum TernCommand {
+    /// Install (or refresh) the Tern plugin; replaces a linked checkout
+    Install,
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
+
+    if let Some(SubCommand::Tern(TernCommand::Install)) = args.command {
+        return tern::install();
+    }
 
     let client = Client::builder()
         .user_agent(github::user_agent())

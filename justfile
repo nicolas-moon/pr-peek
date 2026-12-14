@@ -41,9 +41,10 @@ mutants:
 # Format check, lint, and test
 check: fmt-check lint test
 
-# Install the binary to ~/.cargo/bin
+# Install the binary to ~/.cargo/bin, refreshing the Tern plugin if it is installed
 install:
     cargo install --path . --locked
+    if [ -f "$(tern plugin dir 2>/dev/null)/pr-peek/plugin.toml" ]; then "${CARGO_HOME:-$HOME/.cargo}/bin/pr-peek" tern install; fi
 
 # Show what a release would build (requires `brew install cargo-dist`)
 dist-plan:
