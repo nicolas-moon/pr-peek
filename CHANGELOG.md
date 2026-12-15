@@ -2,6 +2,12 @@
 
 All notable changes to pr-peek. Each section is generated from the commit history by `just changelog <version>` and may be edited by hand.
 
+## [0.6.1] - 2026-12-15
+
+### Added
+
+- The Tern lens shows the age and merge-conflict columns, dims stale titles, and heads `--attention` listings as blocked PRs, matching the plain table
+
 ## [0.6.0] - 2026-12-14
 
 ### Added
