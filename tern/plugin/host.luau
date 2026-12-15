@@ -14,6 +14,10 @@ local json = tern.json
 local MAX_LINES = 20000
 local MAX_BYTES = 4 * 1024 * 1024
 
+-- How long a PR can go without activity before its title is dimmed; matches
+-- STALE_AFTER in src/output.rs.
+local STALE_AFTER = 14 * 24 * 3600
+
 type Entry = { position: number?, state: string? }
 type Pr = {
 	number: number,
@@ -26,9 +30,21 @@ type Pr = {
 	reviewDecision: string?,
 	checkStatus: string?,
 	mergeQueueEntry: Entry?,
+	-- pr-peek before 0.6.0 omits these three.
+	mergeable: string?,
+	createdAt: string?,
+	updatedAt: string?,
 }
 -- role is "author" or "reviewRequested"; older pr-peek omits it (author).
-type Output = { owner: string, repo: string, user: string, role: string?, pullRequests: { Pr } }
+-- attention is true when pullRequests holds only the blocked PRs (--attention).
+type Output = {
+	owner: string,
+	repo: string,
+	user: string,
+	role: string?,
+	attention: boolean?,
+	pullRequests: { Pr },
+}
 
 type State = {
 	run: LensRun,
@@ -55,6 +71,55 @@ local function decode(state: State): Output?
 		return nil
 	end
 	return value :: Output
+end
+
+-- Time -----------------------------------------------------------------------
+
+-- Seconds since the epoch of an RFC 3339 time (`2026-09-30T14:03:11Z`, an
+-- optional fraction, `Z` or `±hh:mm`), by the days-from-civil algorithm:
+-- `os.time` with a table reads local time.
+local function epoch(iso: string?): number?
+	if iso == nil then
+		return nil
+	end
+	local y, m, d, hh, mm, ss = string.match(iso, "^(%d+)-(%d+)-(%d+)T(%d+):(%d+):(%d+)")
+	if not (y and m and d and hh and mm and ss) then
+		return nil
+	end
+	local year, month, day = tonumber(y) :: number, tonumber(m) :: number, tonumber(d) :: number
+	if month <= 2 then
+		year -= 1
+	end
+	local era = year // 400
+	local yoe = year - era * 400
+	local doy = (153 * (if month > 2 then month - 3 else month + 9) + 2) // 5 + day - 1
+	local doe = yoe * 365 + yoe // 4 - yoe // 100 + doy
+	local secs = (era * 146097 + doe - 719468) * 86400
+		+ (tonumber(hh) :: number) * 3600
+		+ (tonumber(mm) :: number) * 60
+		+ (tonumber(ss) :: number)
+	local sign, oh, om = string.match(iso, "([+-])(%d%d):(%d%d)$")
+	if sign then
+		local offset = (tonumber(oh) :: number) * 3600 + (tonumber(om) :: number) * 60
+		secs -= if sign == "+" then offset else -offset
+	end
+	return secs
+end
+
+-- A compact duration: "12m", "3h", "12d", "5w", "2y"; matches humanize_age
+-- in src/output.rs.
+local function humanizeAge(secs: number): string
+	local MINUTE, HOUR, DAY = 60, 3600, 86400
+	if secs < HOUR then
+		return `{secs // MINUTE}m`
+	elseif secs < DAY then
+		return `{secs // HOUR}h`
+	elseif secs < 30 * DAY then
+		return `{secs // DAY}d`
+	elseif secs < 365 * DAY then
+		return `{secs // (7 * DAY)}w`
+	end
+	return `{secs // (365 * DAY)}y`
 end
 
 -- Cells ----------------------------------------------------------------------
@@ -121,6 +186,24 @@ local function queueCell(pr: Pr): Cell
 	return ui.span(text, QUEUE_STYLE[state] or "warning strong")
 end
 
+local function mergeCell(pr: Pr): Cell
+	-- Like the CLI's merge column, only what can't merge is called out.
+	if pr.mergeable == "CONFLICTING" then
+		return ui.span("✗ conflicts", "error strong")
+	elseif pr.mergeable == "UNKNOWN" then
+		return ui.span("? unknown", "warning strong")
+	end
+	return blank()
+end
+
+local function ageCell(pr: Pr, now: number): Cell
+	local created = epoch(pr.createdAt)
+	if created == nil then
+		return blank()
+	end
+	return ui.span(humanizeAge(math.max(0, now - created)), "muted")
+end
+
 local function branchCell(pr: Pr): Cell
 	return {
 		ui.span(pr.headRefName, "mono"),
@@ -129,11 +212,14 @@ local function branchCell(pr: Pr): Cell
 	}
 end
 
-local function titleCell(pr: Pr): Cell
+-- Titles of PRs with no activity for STALE_AFTER are dimmed, as in the CLI.
+local function titleCell(pr: Pr, now: number): Cell
+	local updated = epoch(pr.updatedAt)
+	local stale = updated ~= nil and now - updated > STALE_AFTER
 	if pr.isDraft then
-		return { ui.span(pr.title, "muted"), ui.span("  draft", "muted") }
+		return { ui.span(pr.title, if stale then "dim" else "muted"), ui.span("  draft", "muted") }
 	end
-	return ui.span(pr.title, "strong")
+	return ui.span(pr.title, if stale then "dim" else "strong")
 end
 
 -- Summary --------------------------------------------------------------------
@@ -142,8 +228,8 @@ local function plural(n: number, word: string): string
 	return if n == 1 then `{n} {word}` else `{n} {word}s`
 end
 
-local function summary(prs: { Pr }): Node
-	local approved, changes, required, draft, queued, failing = 0, 0, 0, 0, 0, 0
+local function summary(prs: { Pr }, attention: boolean): Node
+	local approved, changes, required, draft, queued, failing, conflicts = 0, 0, 0, 0, 0, 0, 0
 	for _, pr in prs do
 		if pr.reviewDecision == "APPROVED" then
 			approved += 1
@@ -161,9 +247,12 @@ local function summary(prs: { Pr }): Node
 		if pr.checkStatus == "FAILURE" or pr.checkStatus == "ERROR" then
 			failing += 1
 		end
+		if pr.mergeable == "CONFLICTING" then
+			conflicts += 1
+		end
 	end
 
-	local chips = { ui.badge(plural(#prs, "open PR"), "accent") }
+	local chips = { ui.badge(plural(#prs, if attention then "blocked PR" else "open PR"), "accent") }
 	if approved > 0 then
 		table.insert(chips, ui.badge(`{approved} approved`, "success"))
 	end
@@ -175,6 +264,9 @@ local function summary(prs: { Pr }): Node
 	end
 	if failing > 0 then
 		table.insert(chips, ui.badge(`{failing} failing checks`, "error"))
+	end
+	if conflicts > 0 then
+		table.insert(chips, ui.badge(`{conflicts} with conflicts`, "error"))
 	end
 	if queued > 0 then
 		table.insert(chips, ui.badge(`{queued} in merge queue`, "info"))
@@ -195,8 +287,10 @@ local function columns(showAuthor: boolean): { Col }
 	if showAuthor then
 		table.insert(cols, { id = "author", head = "Author", priority = 8 })
 	end
+	table.insert(cols, { id = "age", head = "Age", priority = 6, align = "end" })
 	table.insert(cols, { id = "review", head = "Review", priority = 8 })
 	table.insert(cols, { id = "checks", head = "Checks", priority = 8 })
+	table.insert(cols, { id = "merge", head = "Conflicts", priority = 8 })
 	table.insert(cols, { id = "queue", head = "Merge queue", priority = 7 })
 	table.insert(cols, { id = "branch", head = "Branch", priority = 6, truncate = "middle" })
 	table.insert(cols, { id = "open", head = "", priority = 5 })
@@ -206,8 +300,14 @@ end
 local function render(out: Output): Node
 	-- A review listing is about other people's PRs, so name their authors.
 	local reviewing = out.role == "reviewRequested"
+	-- --attention lists only the blocked PRs; say so, as the CLI does.
+	local attention = out.attention == true
 	local head: Spans = {
-		ui.span(if reviewing then "Open PRs awaiting review from " else "Open PRs from ", "muted"),
+		ui.span(
+			(if attention then "Blocked open PRs " else "Open PRs ")
+				.. (if reviewing then "awaiting review from " else "from "),
+			"muted"
+		),
 		ui.span(out.user, "strong"),
 		ui.span(" in ", "muted"),
 		ui.span(`{out.owner}/{out.repo}`, "strong"),
@@ -215,24 +315,30 @@ local function render(out: Output): Node
 
 	local prs = out.pullRequests
 	if #prs == 0 then
-		return ui.card(head, { ui.text(ui.span("No open pull requests.", "muted")) })
+		local empty = if attention then "No blocked open pull requests." else "No open pull requests."
+		return ui.card(head, { ui.text(ui.span(empty, "muted")) })
 	end
 
+	-- The age and staleness are as of this render, like the CLI's at print
+	-- time; os.time() is UTC seconds.
+	local now = os.time()
 	local rows: { { Cell } } = {}
 	for _, pr in prs do
-		local row: { Cell } = { ui.link(`#{pr.number}`, pr.url, "strong"), titleCell(pr) }
+		local row: { Cell } = { ui.link(`#{pr.number}`, pr.url, "strong"), titleCell(pr, now) }
 		if reviewing then
 			table.insert(row, ui.span(pr.author or "ghost", "mono"))
 		end
+		table.insert(row, ageCell(pr, now))
 		table.insert(row, reviewCell(pr))
 		table.insert(row, checksCell(pr))
+		table.insert(row, mergeCell(pr))
 		table.insert(row, queueCell(pr))
 		table.insert(row, branchCell(pr))
 		table.insert(row, ui.link("open ↗", pr.url))
 		table.insert(rows, row)
 	end
 
-	return ui.card(head, { summary(prs), ui.table(columns(reviewing), rows) })
+	return ui.card(head, { summary(prs, attention), ui.table(columns(reviewing), rows) })
 end
 
 -- Lens -----------------------------------------------------------------------

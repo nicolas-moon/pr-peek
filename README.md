@@ -137,7 +137,7 @@ Checking "does so-and-so have any PRs open on this repo right now" usually means
 
 ## Tern plugin
 
-If you use the [Tern](https://github.com/stencil-hq/tern-sdk) terminal, this repo ships a plugin that renders pr-peek's output natively instead of as plain text: a styled table of the PRs with toned review, CI check, and merge-queue cells (plus an author column for `--reviewing`), summary chips, and clickable `#N` and `open ↗` links.
+If you use the [Tern](https://github.com/stencil-hq/tern-sdk) terminal, this repo ships a plugin that renders pr-peek's output natively instead of as plain text: a styled table of the PRs with their age, toned review, CI check, merge-conflict, and merge-queue cells (plus an author column for `--reviewing`), stale titles dimmed as in the plain table, summary chips, and clickable `#N` and `open ↗` links. `--attention` listings are headed as blocked PRs.
 
 The plugin is bundled in the `pr-peek` binary. Install it with:
 
